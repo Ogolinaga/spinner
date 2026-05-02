@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Spinner</title>
+
+  <!-- Telegram Mini App SDK — must load before any script -->
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Unbounded:wght@900&display=swap');
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #111010;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      touch-action: manipulation;
+    }
+
+    /* -- Block --------------------------------------------------------- */
+    .spinner {
+      width: 100%;
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      background: #111010;
+    }
+
+    /* -- Element: history strip --------------------------------------- */
+    .spinner__history {
+      width: 100%;
+      flex-shrink: 0;
+      height: 52px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 0 16px;
+      padding-top: max(8px, env(safe-area-inset-top));
+    }
+
+    /* -- Element: history badge --------------------------------------- */
+    .spinner__badge {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: 'Unbounded', sans-serif;
+      font-weight: 900;
+      font-size: 13px;
+      color: rgba(15, 14, 13, 0.85);
+      flex-shrink: 0;
+      opacity: 0;
+      transform: scale(0.5);
+      transition: opacity 0.25s ease, transform 0.25s ease;
+    }
+
+    .spinner__badge--visible { opacity: 1; transform: scale(1); }
+    .spinner__badge--old     { opacity: 0.35; }
+
+    /* -- Element: wheel canvas area ----------------------------------- */
+    .spinner__wheel {
+      flex: 1;
+      min-height: 0;
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 8px 20px;
+    }
+
+    .spinner__svg {
+      /* fit smaller of: 88% screen width, or height minus history + bottom bars */
+      width:  min(88vw, calc(100dvh - 52px - 100px - 16px));
+      height: min(88vw, calc(100dvh - 52px - 100px - 16px));
+      overflow: visible;
+      display: block;
+    }
+
+    /* fade-swap sectors on player-count change */
+    #sectors { transition: opacity 0.08s ease; }
+
+    /* -- Element: bottom controls ------------------------------------- */
+    .spinner__controls {
+      width: 100%;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      height: 100px;
+      padding: 10px 16px;
+      padding-bottom: max(14px, env(safe-area-inset-bottom));
+    }
+
+    /* -- Element: button (base) --------------------------------------- */
+    .spinner__btn {
+      width: 30%;
+      height: 64px;
+      border: none;
+      border-radius: 20px;
+      cursor: pointer;
+      font-family: 'Unbounded', sans-serif;
+      font-weight: 900;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: transform 0.1s ease;
+      outline: none;
+      -webkit-tap-highlight-color: transparent;
+      touch-action: manipulation;
+    }
+
+    .spinner__btn:active   { transform: scale(0.91); }
+    .spinner__btn:disabled { opacity: 0.25; pointer-events: none; }
+
+    /* -- Modifier: side button (− and +) ------------------------------ */
+    .spinner__btn--side {
+      background: #2E2B29;
+      color: #F5F2ED;
+      font-size: 38px;
+      line-height: 1;
+      border: 2px solid #4A4744;
+    }
+
+    /* -- Modifier: play button (▶) ------------------------------------ */
+    .spinner__btn--play {
+      background: #F5F2ED;
+      color: #111010;
+      font-size: 26px;
+    }
+  </style>
+</head>
+<body>
+
+<div class="spinner">
+
+  <div class="spinner__history" id="history"></div>
+
+  <div class="spinner__wheel">
+    <!--
+      viewBox 340×340, CX=170 CY=170 R=156.
+      SVG scales via CSS — always vector-sharp at any display density.
+    -->
+    <svg id="wheelSvg" class="spinner__svg" viewBox="0 0 340 340" xmlns="http://www.w3.org/2000/svg">
+      <circle cx="170" cy="170" r="163" fill="#2A2825"/>
+      <g id="sectors"></g>
+      <circle cx="170" cy="170" r="156" fill="none" stroke="rgba(0,0,0,0.5)" stroke-width="3"/>
+      <circle cx="170" cy="170" r="44"  fill="#1A1917"/>
+      <circle cx="170" cy="170" r="40"  fill="#242220"/>
+
+      <!--
+        Arrow tip points UP at rotation=0 (canvas angle = rot - π/2).
+        Target sector i → rotation = i*seg + seg*offset.
+        Dark stroke ensures visibility on every sector color.
+      -->
+      <g id="arrowG" transform="rotate(0,170,170)">
+        <path
+          d="M170,34 L176.5,68 L174,206 Q170,215 166,206 L163.5,68 Z"
+          fill="rgba(245,242,237,0.95)"
+          stroke="#111010"
+          stroke-width="1.5"
+          stroke-linejoin="round"
+        />
+      </g>
+
+      <!-- Hub cap sits on top of arrow base, never rotates -->
+      <circle cx="170" cy="170" r="11"  fill="rgba(245,242,237,0.95)" stroke="#111010" stroke-width="1.5"/>
+      <circle cx="170" cy="170" r="4.5" fill="#111010"/>
+    </svg>
+  </div>
+
+  <div class="spinner__controls">
+    <button class="spinner__btn spinner__btn--side" id="btnM" onclick="handleMinus()">−</button>
+    <button class="spinner__btn spinner__btn--play"  id="btnP" onclick="handlePlay()">▶</button>
+    <button class="spinner__btn spinner__btn--side"  id="btnA" onclick="handlePlus()">+</button>
+  </div>
+
+</div>
+
+<script>
+'use strict';
+
+// -- Telegram Mini App bootstrap --------------------------------------------
+
+const tg = window.Telegram?.WebApp;
+if (tg) {
+  tg.ready();    // signal that the UI is rendered and ready
+  tg.expand();   // request full-screen height
+}
+
+// -- Constants & mutable state ---------------------------------------------
+
+const PI2 = Math.PI * 2;
+const CX  = 170;
+const CY  = 170;
+const R   = 156;
+
+const MAX_HISTORY = 8;
+
+let arrowAngle = 0;       // current arrow rotation in radians
+let spinning   = false;
+let playerCount = 4;
+let winnerIdx  = -1;
+let blinkTimer = null;
+let prevSector = 0;
+let audioCtx   = null;
+let spinHistory = [];     // array of { num, color }
+
+// -- Audio ------------------------------------------------------------------
+
+function initAudio() {
+  if (!audioCtx) {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  }
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+}
+
+// Resume audio when the user returns from a background tab (required on iOS)
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && audioCtx?.state === 'suspended') {
+    audioCtx.resume();
+  }
+});
+
+function makeNoiseBuffer(decaySec, durationSec) {
+  const sr      = audioCtx.sampleRate;
+  const samples = Math.ceil(sr * durationSec);
+  const buf     = audioCtx.createBuffer(1, samples, sr);
+  const data    = buf.getChannelData(0);
+  for (let i = 0; i < samples; i++) {
+    data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (sr * decaySec));
+  }
+  return buf;
+}
+
+/**
+ * Ratchet tick — changes character based on angular velocity:
+ *   fast (vel > 8 rad/s) → sharp high-frequency click
+ *   slow               → low woody thud
+ */
+function playTick(vel) {
+  if (!audioCtx) return;
+  try {
+    const src  = audioCtx.createBufferSource();
+    src.buffer = makeNoiseBuffer(0.006, 0.04);
+
+    const isFast = vel > 8;
+    const freq   = isFast ? 1600 + Math.min(vel * 9, 1200) : 500 + vel * 30;
+
+    const bp1 = audioCtx.createBiquadFilter();
+    bp1.type            = 'bandpass';
+    bp1.frequency.value = freq;
+    bp1.Q.value         = isFast ? 1.4 : 0.7;
+
+    const bp2 = audioCtx.createBiquadFilter();
+    bp2.type            = 'bandpass';
+    bp2.frequency.value = freq * (isFast ? 1.7 : 2.2);
+    bp2.Q.value         = 2.0;
+
+    const vol = Math.min(0.5, 0.10 + vel * 0.016);
+
+    const gMain = audioCtx.createGain();
+    gMain.gain.value = vol;
+
+    const gHarm = audioCtx.createGain();
+    gHarm.gain.value = vol * (isFast ? 0.3 : 0.5);
+
+    src.connect(bp1); bp1.connect(gMain); gMain.connect(audioCtx.destination);
+    src.connect(bp2); bp2.connect(gHarm); gHarm.connect(audioCtx.destination);
+    src.start(audioCtx.currentTime);
+  } catch (_) { /* non-critical */ }
+}
+
+/** Low soft thud played at the moment the arrow first bounces back. */
+function playStopThud() {
+  if (!audioCtx) return;
+  try {
+    const src  = audioCtx.createBufferSource();
+    src.buffer = makeNoiseBuffer(0.03, 0.08);
+
+    const bp = audioCtx.createBiquadFilter();
+    bp.type = 'bandpass'; bp.frequency.value = 280; bp.Q.value = 0.5;
+
+    const lp = audioCtx.createBiquadFilter();
+    lp.type = 'lowpass'; lp.frequency.value = 600;
+
+    const g = audioCtx.createGain();
+    g.gain.value = 0.35;
+
+    src.connect(bp); bp.connect(lp); lp.connect(g); g.connect(audioCtx.destination);
+    src.start(audioCtx.currentTime);
+  } catch (_) { /* non-critical */ }
+}
+
+// -- Haptics ----------------------------------------------------------------
+
+function haptic(pattern) {
+  try { navigator.vibrate?.(pattern); } catch (_) {}
+}
+
+// -- Colors -----------------------------------------------------------------
+
+function sectorColor(index, n) {
+  return `hsl(${(200 + index * 360 / n) % 360},68%,54%)`;
+}
+
+function blinkColor(index, n) {
+  return `hsl(${(200 + index * 360 / n) % 360},90%,76%)`;
+}
+
+// -- History UI -------------------------------------------------------------
+
+function pushHistory(num, color) {
+  spinHistory.unshift({ num, color });
+  if (spinHistory.length > MAX_HISTORY) spinHistory.length = MAX_HISTORY;
+  renderHistory();
+}
+
+function renderHistory() {
+  const container = document.getElementById('history');
+  container.innerHTML = '';
+  spinHistory.forEach((entry, i) => {
+    const badge = document.createElement('div');
+    badge.className = `spinner__badge${i > 0 ? ' spinner__badge--old' : ''}`;
+    badge.style.background = entry.color;
+    badge.textContent = entry.num;
+    container.appendChild(badge);
+    // Double rAF ensures the element is painted before the transition fires
+    requestAnimationFrame(() => requestAnimationFrame(() => badge.classList.add('spinner__badge--visible')));
+  });
+}
+
+// -- SVG helpers ------------------------------------------------------------
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function svgEl(tag, attrs) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [key, val] of Object.entries(attrs)) el.setAttribute(key, val);
+  return el;
+}
+
+function sectorPath(i, n) {
+  const seg  = PI2 / n;
+  const s    = i * seg - Math.PI / 2;
+  const e    = s + seg;
+  const x1   = CX + R * Math.cos(s);
+  const y1   = CY + R * Math.sin(s);
+  const x2   = CX + R * Math.cos(e);
+  const y2   = CY + R * Math.sin(e);
+  const large = seg > Math.PI ? 1 : 0;
+  return `M${CX},${CY} L${x1.toFixed(3)},${y1.toFixed(3)} A${R},${R},0,${large},1,${x2.toFixed(3)},${y2.toFixed(3)} Z`;
+}
+
+// -- Sector rendering -------------------------------------------------------
+
+function buildSectors(animated = false) {
+  const group    = document.getElementById('sectors');
+  const fontSize = playerCount <= 5 ? 28 : playerCount <= 7 ? 22 : playerCount <= 9 ? 18 : 15;
+  const seg      = PI2 / playerCount;
+
+  const rebuild = () => {
+    group.innerHTML = '';
+    for (let i = 0; i < playerCount; i++) {
+      group.appendChild(svgEl('path', {
+        id:   `sec${i}`,
+        d:    sectorPath(i, playerCount),
+        fill: sectorColor(i, playerCount),
+      }));
+
+      const s = i * seg - Math.PI / 2;
+      group.appendChild(svgEl('line', {
+        x1: CX, y1: CY,
+        x2: (CX + R * Math.cos(s)).toFixed(3),
+        y2: (CY + R * Math.sin(s)).toFixed(3),
+        stroke: 'rgba(0,0,0,0.45)',
+        'stroke-width': 2,
+      }));
+
+      const mid = i * seg - Math.PI / 2 + seg / 2;
+      const tr  = R * 0.65;
+      const tx  = CX + tr * Math.cos(mid);
+      const ty  = CY + tr * Math.sin(mid);
+      const rotDeg = (mid + Math.PI / 2) * 180 / Math.PI;
+
+      const label = svgEl('text', {
+        x: tx.toFixed(3),
+        y: ty.toFixed(3),
+        'text-anchor':      'middle',
+        'dominant-baseline': 'central',
+        transform:          `rotate(${rotDeg.toFixed(2)},${tx.toFixed(3)},${ty.toFixed(3)})`,
+        'font-family':      'Unbounded,sans-serif',
+        'font-weight':      '900',
+        'font-size':         fontSize,
+        fill:               'rgba(15,14,13,0.80)',
+      });
+      label.textContent = i + 1;
+      group.appendChild(label);
+    }
+  };
+
+  if (animated) {
+    group.style.opacity = '0';
+    setTimeout(() => { rebuild(); group.style.opacity = '1'; }, 90);
+  } else {
+    rebuild();
+  }
+}
+
+function resetSectorColors() {
+  for (let i = 0; i < playerCount; i++) {
+    document.getElementById(`sec${i}`)?.setAttribute('fill', sectorColor(i, playerCount));
+  }
+}
+
+// -- Arrow ------------------------------------------------------------------
+
+function setArrow(radians) {
+  const deg = (radians * 180 / Math.PI).toFixed(4);
+  document.getElementById('arrowG').setAttribute('transform', `rotate(${deg},${CX},${CY})`);
+}
+
+// -- Blink ------------------------------------------------------------------
+
+function stopBlink() {
+  if (blinkTimer) { clearInterval(blinkTimer); blinkTimer = null; }
+}
+
+function startBlink(sectorIndex) {
+  let isOn = false;
+  let count = 0;
+  blinkTimer = setInterval(() => {
+    isOn = !isOn;
+    count++;
+    const el = document.getElementById(`sec${sectorIndex}`);
+    if (el) {
+      el.setAttribute('fill', isOn
+        ? blinkColor(sectorIndex, playerCount)
+        : sectorColor(sectorIndex, playerCount));
+    }
+    if (count >= 12) {
+      stopBlink();
+      el?.setAttribute('fill', blinkColor(sectorIndex, playerCount));
+    }
+  }, 230);
+}
+
+// -- UI state ---------------------------------------------------------------
+
+function norm(angle) {
+  return ((angle % PI2) + PI2) % PI2;
+}
+
+function updateButtons() {
+  document.getElementById('btnM').disabled = spinning || playerCount <= 2;
+  document.getElementById('btnA').disabled = spinning || playerCount >= 10;
+  document.getElementById('btnP').disabled = spinning;
+}
+
+// -- Button handlers --------------------------------------------------------
+
+function handleMinus() {
+  if (spinning || playerCount <= 2) return;
+  haptic(8);
+  stopBlink();
+  resetSectorColors();
+  playerCount--;
+  winnerIdx = -1;
+  buildSectors(true);
+  updateButtons();
+}
+
+function handlePlus() {
+  if (spinning || playerCount >= 10) return;
+  haptic(8);
+  stopBlink();
+  resetSectorColors();
+  playerCount++;
+  winnerIdx = -1;
+  buildSectors(true);
+  updateButtons();
+}
+
+function handlePlay() {
+  haptic(12);
+  spin();
+}
+
+// -- Physics easing ---------------------------------------------------------
+//
+// Two-phase model:
+//   Phase 1 [0 → ACC]: quadratic ramp-up from rest (simulates the flick)
+//   Phase 2 [ACC → 1]: exponential velocity decay (viscous bearing friction)
+//
+// Constant K normalises the integral so physicsEase(1) === 1 exactly.
+
+const ACCEL_FRACTION = 0.12;
+const DECAY_LAMBDA   = 5.0;
+const EASE_K = 1 / (
+  ACCEL_FRACTION / 2 +
+  (1 - ACCEL_FRACTION) / DECAY_LAMBDA * (1 - Math.exp(-DECAY_LAMBDA))
+);
+
+function physicsEase(t) {
+  if (t <= ACCEL_FRACTION) {
+    return EASE_K * t * t / (2 * ACCEL_FRACTION);
+  }
+  const base = EASE_K * ACCEL_FRACTION / 2;
+  const u    = (t - ACCEL_FRACTION) / (1 - ACCEL_FRACTION);
+  return base + EASE_K * (1 - ACCEL_FRACTION) / DECAY_LAMBDA * (1 - Math.exp(-DECAY_LAMBDA * u));
+}
+
+function physicsVel(t, totalRad, durationMs) {
+  if (t <= ACCEL_FRACTION) {
+    return EASE_K * t / ACCEL_FRACTION * totalRad / durationMs;
+  }
+  const u = (t - ACCEL_FRACTION) / (1 - ACCEL_FRACTION);
+  return EASE_K * Math.exp(-DECAY_LAMBDA * u) * totalRad / durationMs;
+}
+
+// -- Spin -------------------------------------------------------------------
+
+const SPIN_DURATION_MS = 12000;
+const JITTER_AMP       = 0.021; // ~1.2° startup wobble
+
+function spin() {
+  if (spinning) return;
+  initAudio();
+  stopBlink();
+  resetSectorColors();
+  spinning  = true;
+  winnerIdx = -1;
+  updateButtons();
+
+  const winner = Math.floor(Math.random() * playerCount);
+  const seg    = PI2 / playerCount;
+
+  // Land at a random position within the winner sector (10–90% of its arc)
+  const offset  = 0.1 + Math.random() * 0.8;
+  const targetA = winner * seg + seg * offset;
+
+  let extra = norm(targetA - arrowAngle);
+  if (extra < 0.001) extra = PI2;
+
+  const laps     = 5 + Math.floor(Math.random() * 4);
+  const totalRot = laps * PI2 + extra;
+  const startAng = arrowAngle;
+
+  let t0     = null;
+  let lastTs = null;
+
+  prevSector = Math.floor(norm(arrowAngle) / seg) % playerCount;
+
+  function mainFrame(ts) {
+    if (!t0) { t0 = ts; lastTs = ts; }
+
+    // If the tab was backgrounded, a huge dt would jump the animation.
+    // Clamp it to one normal frame so easing stays correct.
+    const rawDt = ts - lastTs;
+    if (rawDt > 200) t0 += rawDt - 16;
+    lastTs = ts;
+
+    const p = Math.min((ts - t0) / SPIN_DURATION_MS, 1);
+    let a   = startAng + totalRot * physicsEase(p);
+
+    // Startup jitter: 3 damped oscillations during the acceleration phase only
+    if (p < ACCEL_FRACTION) {
+      const u = p / ACCEL_FRACTION;
+      a += JITTER_AMP * Math.sin(6 * Math.PI * u) * (1 - u);
+    }
+
+    arrowAngle = a;
+    setArrow(a);
+
+    // Fire ratchet ticks for every sector boundary crossed this frame
+    const curSector = Math.floor(norm(a) / seg) % playerCount;
+    if (curSector !== prevSector) {
+      const vel     = physicsVel(p, totalRot, SPIN_DURATION_MS);
+      const crossed = Math.min((curSector - prevSector + playerCount) % playerCount, 4);
+      for (let k = 0; k < crossed; k++) {
+        setTimeout(() => playTick(vel), k * 14);
+      }
+      prevSector = curSector;
+    }
+
+    if (p < 1) {
+      requestAnimationFrame(mainFrame);
+    } else {
+      arrowAngle = startAng + totalRot; // snap to mathematically exact position
+      setArrow(arrowAngle);
+      startBounce(winner, seg);
+    }
+  }
+
+  requestAnimationFrame(mainFrame);
+}
+
+// -- Overshoot bounce -------------------------------------------------------
+//
+// After the main spin, the arrow overshoots the target by a tiny amount and
+// settles with a single damped oscillation — matching real mechanical behaviour.
+//
+// θ_extra(u) = overshoot × e^(−7u) × cos(π·u)
+//   u = 0 → θ_extra = overshoot  (max displacement)
+//   u = 1 → θ_extra ≈ 0          (e^−7 ≈ 0.0009)
+
+function startBounce(winner, seg) {
+  const overshoot = (0.015 + Math.random() * 0.02) * seg;
+  const duration  = 600 + Math.random() * 150;
+  const baseAngle = arrowAngle;
+
+  let bt0           = null;
+  let thudPlayed    = false;
+
+  function bounceFrame(ts) {
+    if (!bt0) bt0 = ts;
+    const u     = Math.min((ts - bt0) / duration, 1);
+    const extra = overshoot * Math.exp(-7 * u) * Math.cos(Math.PI * u);
+    setArrow(baseAngle + extra);
+
+    if (!thudPlayed && u > 0.15) {
+      playStopThud();
+      thudPlayed = true;
+    }
+
+    if (u < 1) {
+      requestAnimationFrame(bounceFrame);
+    } else {
+      arrowAngle = baseAngle;
+      setArrow(arrowAngle);
+      spinning  = false;
+      winnerIdx = winner;
+      updateButtons();
+      haptic([30, 40, 80]);
+      pushHistory(winner + 1, sectorColor(winner, playerCount));
+      startBlink(winner);
+    }
+  }
+
+  requestAnimationFrame(bounceFrame);
+}
+
+// -- Init -------------------------------------------------------------------
+
+buildSectors(false);
+setArrow(arrowAngle);
+updateButtons();
+</script>
+</body>
+</html>
